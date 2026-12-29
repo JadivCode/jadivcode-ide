@@ -190,6 +190,36 @@ class BlocksModelTest(unittest.TestCase):
         self.assertNotEqual(fresh["blocks"][3]["x"], 777)
         self.assertIn("Write = finished", self.blocks.program_text(fresh)[0])
 
+    def test_commented_end_closes_the_block(self):
+        source = "If 1 > 0\n    Write = a\nEnd // of if\nWrite = b\n"
+        graph = self.blocks.parse_code(source)
+        self.assertEqual(self.blocks.program_text(graph), (source, 0))
+
+    def test_comments_on_block_boundaries_survive_the_round_trip(self):
+        source = ('If 1 > 0 // then show a\n'
+                  '    Write = "a // b" // literal slashes\n'
+                  'Else // otherwise\n'
+                  '    If 2 > 1\n'
+                  '        Write = c\n'
+                  '    End // nested\n'
+                  'End // of if\n'
+                  'Write = b\n')
+        graph = self.blocks.parse_code(source)
+        self.assertEqual(self.blocks.program_text(graph), (source, 0))
+        graph["blocks"][1]["x"] = 777
+        stored, _ = self.blocks.generate_code(graph)
+        reopened = self.blocks.parse_code(stored)
+        self.assertEqual(reopened["blocks"][1]["x"], 777)
+        self.assertEqual(self.blocks.program_text(reopened), (source, 0))
+
+    def test_single_word_on_statement_does_not_swallow_the_next_line(self):
+        for suffix in ('', ' Else loop', ' // quit'):
+            with self.subTest(suffix=suffix):
+                source = ('Import GUI\nDefine Quit = GUI Button "Quit"\n'
+                          f'On Quit "Stop"{suffix}\nWrite = ready\n')
+                graph = self.blocks.parse_code(source)
+                self.assertEqual(self.blocks.program_text(graph), (source, 0))
+
     def test_editing_blocks_changes_the_text(self):
         blocks = self.blocks
         graph = blocks.from_code("Define A = 1\nWrite = {A}\n")
@@ -353,6 +383,25 @@ class NewToolsWindowTest(unittest.TestCase):
         self.assertEqual([b["type"] for b in graph["blocks"]], ["start", "define", "if", "write"])
         window.editor.document().setModified(False)
         window.close()
+
+    def test_blocks_refuse_new_parse_errors_but_allow_an_existing_draft(self):
+        from unittest.mock import patch
+        from PyQt5.QtWidgets import QMessageBox
+        from jadivcode_ide import blocks_model
+        from jadivcode_ide.blocks import BlocksDialog
+        for source in ("Write = saved\n", "End\n"):
+            with self.subTest(source=source), patch.object(QMessageBox, "warning") as warning:
+                dialog = BlocksDialog(None, source)
+                dialog.graph = blocks_model.parse_code(source + "End\n")
+                dialog.accept()
+                warning.assert_called_once()
+                self.assertIn("E201", warning.call_args.args[2])
+                self.assertNotEqual(dialog.result(), dialog.Accepted)
+                self.assertEqual(dialog.code, "")
+                dialog.graph = blocks_model.parse_code("Write = draft\n" + source)
+                dialog.accept()
+                self.assertEqual(dialog.result(), dialog.Accepted)
+                self.assertIn("Write = draft", dialog.code)
 
 
 class UpdaterTest(unittest.TestCase):

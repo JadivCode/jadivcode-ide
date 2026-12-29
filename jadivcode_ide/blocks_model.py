@@ -11,6 +11,9 @@ changes back.
 
 import json
 import re
+from collections import Counter
+
+from .core import parse_program, split_quoted_statement, strip_comment
 
 MARKER = "// blocks: "
 VERSION = 2
@@ -210,32 +213,34 @@ def _chain(graph, block_id, indent, active, used, lines):
         if kind == "if":
             word, current = "If", block
             while True:
-                lines.append(f"{pad}{word} {current['params']['cond']}")
+                lines.append(f"{pad}{word} {current['params']['cond']}" + current.get("comment", ""))
                 _chain(graph, target_of(graph, current["id"], "yes"), indent + 1, active,
                        used, lines)
-                other = find(graph, target_of(graph, current["id"], "no"))
+                other_id = target_of(graph, current["id"], "no")
+                other = find(graph, other_id)
                 # A lone If in the "no" branch is written as Else If.
                 if other is not None and other["type"] == "if" and other["id"] not in active \
                         and target_of(graph, other["id"], "next") is None \
-                        and not other.get("gap"):
+                        and not other.get("gap") and not current.get("else_comment") \
+                        and not other.get("end_comment"):
                     used.add(other["id"])
                     active = active | {other["id"]}
                     word, current = "Else If", other
                     continue
-                if other is not None:
-                    lines.append(f"{pad}Else")
-                    _chain(graph, other["id"], indent + 1, active, used, lines)
+                if other is not None or current.get("else_comment"):
+                    lines.append(f"{pad}Else" + current.get("else_comment", ""))
+                    _chain(graph, other_id, indent + 1, active, used, lines)
                 break
-            lines.append(f"{pad}End")
+            lines.append(f"{pad}End" + block.get("end_comment", ""))
         elif kind in HEADS:
-            lines.append(pad + HEADS[kind](p))
+            lines.append(pad + HEADS[kind](p) + block.get("comment", ""))
             _chain(graph, target_of(graph, block_id, "inside"), indent + 1, active, used, lines)
-            lines.append(f"{pad}End")
+            lines.append(f"{pad}End" + block.get("end_comment", ""))
         elif kind == "line" and not p["text"].strip():
             if lines and lines[-1] != "":
                 lines.append("")
         else:
-            lines.append(pad + _line(block))
+            lines.append(pad + _line(block) + block.get("comment", ""))
         if "next" not in BLOCKS[kind][3]:
             return
         block_id = target_of(graph, block_id, "next")
@@ -278,23 +283,38 @@ def strip_marker(source):
     return "\n".join(line for line in source.splitlines() if not line.startswith(MARKER))
 
 
+def new_syntax_error(source, generated):
+    """Find the first added parse error, allowing existing errors to move with edits."""
+    errors = parse_program(generated)[1]
+    if not errors:
+        return None
+    existing = Counter((e.code, e.message) for e in parse_program(source)[1])
+    for error in errors:
+        key = (error.code, error.message)
+        if not existing[key]:
+            return error
+        existing[key] -= 1
+    return None
+
+
 def _one_line(kind, text):
     """True when an If or On line carries its statement on the same line."""
     if kind == "if":
         return bool(re.search(r"(?i)\bthen\s+\S", text))
     if kind == "event":
-        return "=" in text or text.rstrip().endswith('"') and text.count('"') >= 2 \
-            and bool(re.search(r'"\s*[^\W\d]\w*(\s|=)[^"]*"\s*$', text)) \
-            or bool(re.search(r"(?i)\belse\s+loop\s*$", text))
+        head = re.sub(r'(?i)(?<=")\s+else\s+loop$', "", text)
+        return split_quoted_statement(head)[1] is not None
     return False
 
 
-def _classify(text):
+def _classify(text, comment):
     """Return (kind, params, opens_block) for one program line."""
     for kind, pattern in OPENERS.items():
         match = pattern.match(text)
         if match and not _one_line(kind, text):
             return kind, match.groupdict(), True
+    # Simple lines keep their existing editable text, including any comment.
+    text += comment
     for kind, pattern in SIMPLE:
         match = pattern.match(text)
         if match:
@@ -315,12 +335,18 @@ def append_code(graph, source, after_id=None, port="next"):
         if not text:
             gap = True
             continue
+        # Keep standalone comments as lines and trailing comments on their own blocks.
+        code = strip_comment(text) or text
+        comment = text[len(code):]
+        text = code
         word = text.split(None, 1)[0].lower()
         if word == "end" and len(text) == 3 and len(frames) > 1:
             frame = frames.pop()
             for _ in range(frame["extra"]):
                 frames.pop()
             owner = frame.get("outer", frame["owner"])
+            if comment:
+                find(graph, owner)["end_comment"] = comment
             if "next" in BLOCKS[find(graph, owner)["type"]][3]:
                 frames[-1].update({"from": owner, "port": "next"})
             else:
@@ -331,12 +357,16 @@ def append_code(graph, source, after_id=None, port="next"):
             owner = frames[-1]["owner"]
             rest = text[4:].strip()
             if not rest:
+                if comment:
+                    find(graph, owner)["else_comment"] = comment
                 frames[-1].update({"from": owner, "port": "no"})
                 continue
             nested = OPENERS["if"].match(rest)
             if nested and not _one_line("if", rest):
                 # Else If: an If block inside the "no" branch.
                 block = add_block(graph, "if", params=nested.groupdict())
+                if comment:
+                    block["comment"] = comment
                 created.append(block["id"])
                 link(graph, owner, "no", block["id"])
                 frames[-1].update({"from": None, "port": "next"})
@@ -344,8 +374,10 @@ def append_code(graph, source, after_id=None, port="next"):
                                "outer": frames[-1].get("outer", owner),
                                "extra": frames[-1]["extra"] + 1})
                 continue
-        kind, params, opens = _classify(text)
+        kind, params, opens = _classify(text, comment)
         block = add_block(graph, kind, params=params)
+        if opens and comment:
+            block["comment"] = comment
         if gap and created:
             block["gap"] = True
         gap = False
@@ -432,6 +464,10 @@ def _stored_graph(source):
                      "x": int(block.get("x", 40) or 0), "y": int(block.get("y", 40) or 0)}
             if block.get("gap"):
                 entry["gap"] = True
+            for key in ("comment", "else_comment", "end_comment"):
+                value = block.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[ \t]+//[^\r\n]*", value):
+                    entry[key] = value
             blocks.append(entry)
         result = {"version": VERSION, "blocks": blocks, "links": [],
                   "next_id": max([b["id"] for b in blocks], default=0) + 1}

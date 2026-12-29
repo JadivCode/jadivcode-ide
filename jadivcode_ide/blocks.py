@@ -5,7 +5,7 @@ from PyQt5.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QGraphicsItem,
                              QGraphicsObject, QGraphicsPathItem, QGraphicsScene,
                              QGraphicsView, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                             QPlainTextEdit, QPushButton, QTabWidget, QTreeWidget,
+                             QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import blocks_model as model
@@ -172,6 +172,7 @@ class BlocksDialog(QDialog):
         self.setWindowTitle("Blocks")
         self.resize(1180, 720)
         self.code = ""
+        self.source = source
         self.graph = model.parse_code(source)
         self.items = {}
         self.link_items = []
@@ -463,5 +464,12 @@ class BlocksDialog(QDialog):
         item.update()
 
     def accept(self):
-        self.code, self.loose = model.generate_code(self.graph)
+        code, loose = model.generate_code(self.graph)
+        error = model.new_syntax_error(self.source, code)
+        if error:
+            QMessageBox.warning(self, "Check the blocks",
+                                f"Line {error.line} ({error.code}): {error.message}\n\n"
+                                "Fix this error in Blocks before updating the program.")
+            return
+        self.code, self.loose = code, loose
         super().accept()
