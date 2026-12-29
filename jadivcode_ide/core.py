@@ -32,10 +32,12 @@ CORE_PATH = locate()
 from jadivcode import FILE_EXTENSION, __version__ as CORE_VERSION  # noqa: E402
 from jadivcode.checker import apply_fixes, check_source  # noqa: E402
 from jadivcode.libs import LIBRARIES  # noqa: E402
-from jadivcode.parser import KEYWORDS  # noqa: E402
+from jadivcode.parser import (KEYWORDS, parse_program, split_quoted_statement,  # noqa: E402
+                              strip_comment)
 
 __all__ = ["CORE_PATH", "CORE_VERSION", "FILE_EXTENSION", "KEYWORDS", "LIBRARIES",
-           "apply_fixes", "check_source", "run_environment"]
+           "apply_fixes", "check_source", "parse_program", "split_quoted_statement",
+           "strip_comment", "run_environment"]
 
 
 def run_environment(simulate=False):
